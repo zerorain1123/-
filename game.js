@@ -75,7 +75,7 @@ function start(g){
  const pool=shuffle([0,1,2,3,4,5].flatMap(i=>repeat([4,4,3,1,1,2][i],i)))
  const b={'0,0':{k:'起點',paths:'0123'}},secrets={},ends=shuffle(['金礦','石頭','石頭'])
  for(const t of ['8,-2','8,0','8,2']){b[t]={goal:true,k:'？'};secrets[t]=ends.pop()}
- Object.assign(g,{b,secrets,pool,deck:shuffle(deck()).slice(10),turn:g.round%g.ps.length,phase:'play',log:[],result:null})
+ Object.assign(g,{b,secrets,pool,deck:shuffle(deck()).slice(10),turn:g.round%g.ps.length,phase:'play',log:[],blast:null,result:null})
  g.round++
  for(const p of g.ps){
   Object.assign(p,{role:pool.pop(),hand:[],bad:[],steal:0,note:'',base:p.gold})
@@ -96,7 +96,7 @@ function settle(g){
   p.gold+=p.gain
  }
  for(const t in g.secrets)b[t].k=g.secrets[t]
- g.result={reason:!goal?'礦道未通，破壞者勝':teams.every(Boolean)?'兩隊都能抵達金礦':teams.some(Boolean)?(teams[0]?'藍':'綠')+'隊挖通金礦':'雙色門封路，僅工頭與奸商勝',gems,count:winners.length,share:winners.length?share:0}
+ g.result={reason:!goal?'礦道未通':teams.every(Boolean)?'兩隊都能抵達金礦':teams.some(Boolean)?(teams[0]?'藍':'綠')+'隊挖通金礦':'雙色門封路',winners:winners.map(p=>p.name),gems,count:winners.length,share:winners.length?share:0}
  g.queue=ps.map((_,i)=>(i+g.turn)%ps.length).filter(i=>ps[i].steal&&!jailed(ps[i]))
  theft(g)
 }
@@ -122,6 +122,7 @@ function play(g,i,a){
  check(Array.isArray(ids)&&ids.length>0&&ids.length<=3&&new Set(ids).size===ids.length&&ids.every(j=>Number.isInteger(j)&&p.hand[j]))
  const c=p.hand[ids[0]],k=c.k
  let n=1
+ if(g.blast&&--g.blast.life<1)g.blast=null
  if(a.op==='discard'){n=ids.length+(p.hand.length<6?1:0);log('棄掉 '+ids.length+' 張牌')}
  else if(a.op==='clear'){
   check(ids.length===2&&p.bad.includes(a.bad))
@@ -134,8 +135,13 @@ function play(g,i,a){
    check([0,1,2,3].includes(a.r))
    const card=rotate(c,a.r)
    check(options(b,card).includes(t),'請選擇亮起的空位')
+   if(g.blast?.key===t)g.blast=null
    b[t]=card;reveal(b,g.secrets)
-  }else if(k==='落石'){check(b[t]?.paths&&!b[t].goal&&t!=='0,0');delete b[t]}
+  }else if(k==='落石'){check(b[t]?.paths&&!b[t].goal&&t!=='0,0');check(typeof t==='string')
+   const [x,y]=t.split(',').map(Number)
+   const where=(x?(x>0?'右':'左')+Math.abs(x)+' 格':'')+(y?(y>0?'下':'上')+Math.abs(y)+' 格':'')
+   target='，炸掉起點'+where+'的'+b[t].k
+   g.blast={key:t,life:3};delete b[t]}
   else if(k==='地圖'){check(b[t]?.k==='？');p.note=['上','中','下'][+t.split(',')[1]/2+1]+'方終點是'+g.secrets[t]}
   else if(k==='偷竊')p.steal++
   else{
@@ -164,7 +170,7 @@ function play(g,i,a){
 }
 function view(g,me){
  const {phase,turn,round,b,log,result,v}=g
- return {me,phase,turn,round,b,log,result,v,left:g.deck?.length,ps:g.ps.map((p,i)=>({
+ return {me,phase,turn,round,b,blast:g.blast,log,result,v,left:g.deck?.length,ps:g.ps.map((p,i)=>({
  name:p.name,gold:p.gold,bad:p.bad,steal:p.steal,size:p.hand?.length,
  ...(result?{gain:p.gain,base:p.base,win:p.win,role:p.role}:{}),
  ...(i===me?{role:p.role,hand:p.hand,note:p.note}:{})
