@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id),app=$('app')
-let g,ids=[],r=0,busy=false,timer,zoom=0,scroll=null
+let g,ids=[],r=0,busy=false,syncing=false,discarding=false,epoch=0,timer,zoom=0,scroll=null
 const token=localStorage.miner||(localStorage.miner=Array.from(crypto.getRandomValues(new Uint8Array(18)),n=>n.toString(16).padStart(2,'0')).join(''))
 const room=new URLSearchParams(location.search).get('room')||''
 const btn=(text,op,value='',cls='',off=false)=>'<button class="'+cls+'" data-op="'+op+'" data-value="'+value+'" '+(off?'disabled':'')+'>'+text+'</button>'
@@ -12,11 +12,15 @@ function home(){
  $('code').value=room
 }
 async function send(op,extra={}){
- if(busy){if(op!=='sync')say('正在同步，請再點一次');return}
- busy=true
+ const poll=op==='sync'
+ if(busy||(poll&&syncing))return
+ if(poll)syncing=true
+ else {busy=true;epoch++}
+ const generation=epoch
  try{
   const res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,op,code:g?.code||room,v:g?.v,...extra}),signal:AbortSignal.timeout(9000)})
   const x=await res.json()
+  if(generation!==epoch)return
   $('net').textContent=''
   if(x.error){if(op!=='sync'||g)say(x.error);return}
   if(x.same)return
@@ -26,12 +30,12 @@ async function send(op,extra={}){
    history.replaceState({},'', '/?room='+g.code)
    localStorage.nickname=g.ps[g.me].name
   }
-  ids=[];r=0
+  discarding=false;ids=[];r=0
   if(old?.round!==g.round){scroll=null;$('secret').close()}
   render()
   if(g.ps[g.me].note&&old?.ps[g.me].note!==g.ps[g.me].note)say('收到新情報，點「我的身分」查看')
- }catch(e){$('net').textContent='連線中斷';if(op!=='sync')say('連線逾時，請重試');console.error(e)}
- finally{busy=false}
+ }catch(e){if(generation!==epoch)return;$('net').textContent='連線中斷';if(op!=='sync')say('連線逾時，請重試');console.error(e)}
+ finally{if(poll)syncing=false;else busy=false}
 }
 const symbols={地圖:'✧',落石:'◢',偷竊:'♠',監獄:'▥',打小手:'✋',解放:'⚿',換帽:'♛',換手:'⇄',偵查:'◉',雙修:'⚒'}
 function road(c){
@@ -51,15 +55,16 @@ function seats(){
 }
 function board(c){
  const b=g.b,legal=c?.paths?options(b,rotate(c,r)):[]
- const keys=Object.keys(b).map(x=>x.split(',').map(Number)),xs=keys.map(p=>p[0]),ys=keys.map(p=>p[1])
+ const keys=Object.keys(b).concat(g.blast?[g.blast.key]:[]).map(x=>x.split(',').map(Number)),xs=keys.map(p=>p[0]),ys=keys.map(p=>p[1])
  const l=Math.min(...xs)-1,h=Math.max(...xs)+1,u=Math.min(...ys)-1,v=Math.max(...ys)+1
  const w=zoom||Math.max(27,Math.min(62,Math.floor((app.clientWidth-16)/(h-l+1))-2))
  let html='<div class="board" id="map"><div class="grid" style="grid-template-columns:repeat('+(h-l+1)+','+w+'px)">'
  for(let y=u;y<=v;y++)for(let x=l;x<=h;x++){
   const key=[x,y].join(),a=b[key],ok=legal.includes(key)||(c?.k==='地圖'&&a?.k==='？')||(c?.k==='落石'&&a&&!a.goal&&a.k!=='起點')
   const label=a&&(a.goal||['起點','梯子'].includes(a.k))?'<span>'+a.k+'</span>':''
-  const face=a?(a.k==='？'?'':road(a))+label:ok?'+':''
-  html+=ok?btn(face,'tile',key,'tile legal'):'<div class="tile '+(a?'full':'')+'" title="'+(a?.k||'')+'">'+face+'</div>'
+  const mark=g.blast?.key===key?' blast':''
+  const face=a?(a.k==='？'?'':road(a))+label:mark?(ok?'✹＋':'✹'):ok?'+':''
+  html+=ok?btn(face,'tile',key,'tile legal'+mark):'<div class="tile '+(a?'full':'')+mark+'" title="'+(a?.k||'')+'">'+face+'</div>'
  }
  return html+'</div></div>'
 }
@@ -89,19 +94,24 @@ function render(){
  const title='<div class="row"><strong>第 '+g.round+' / 3 輪　<small>房號 '+code+'</small></strong>'+btn('我的身分','secret','','fit ghost')+'</div>'
  if(result){
   const sorted=ps.slice().sort((a,b)=>b.gold-a.gold)
-  app.innerHTML=title+'<section class="box panel"><h2>'+result.reason+'</h2>水晶 '+result.gems+' 顆 · '+result.count+' 人分金 · 基礎 '+result.share+' 枚'+
+  app.innerHTML=title+'<section class="box panel"><h2>'+result.reason+'</h2><p>'+((result.winners||ps.filter(q=>q.win).map(q=>q.name)).join('、')||'本輪無人')+'取得陣營勝利</p>水晶 '+result.gems+' 顆 · '+result.count+' 人分金 · 基礎 '+result.share+' 枚'+
   (phase==='steal'?'<h3>'+ps[turn].name+' 選擇偷竊對象</h3><div class="actions">'+(mine?ps.map((q,i)=>i!==me&&q.gold?btn(q.name,'take',i):'').join('')+btn('放棄','take',-1):'等待對方選擇')+'</div>':'')+
   (phase==='done'?'<h2>🏆 '+sorted.filter(q=>q.gold===sorted[0].gold).map(q=>q.name).join('、')+' 奪冠</h2>':'')+
   sorted.map(q=>'<div class="score"><div>'+q.name+' · '+roles[q.role]+(q.win?' ✓':'')+(q.bad.includes('監獄')?'（入獄）':'')+'<br><small>前輪 '+q.base+'　分金 +'+q.gain+'　偷竊收支 '+(q.gold-q.base-q.gain)+'</small></div><b>🪙 '+q.gold+'</b></div>').join('')+
   (phase==='score'?(me===0?btn('進入下一輪','start','','wide gold'):'等待房主發牌'):phase==='done'?btn('回首頁','home','','wide'):'')+'</section>'+board()+logs()
   return
  }
- const c=ids.length===1?p.hand[ids[0]]:null,blocked=c?.paths&&p.bad.length
+ const c=!discarding&&ids.length===1?p.hand[ids[0]]:null,blocked=c?.paths&&p.bad.length
  app.innerHTML=title+seats()+'<div class="row"><b>'+(mine?'輪到你了':ps[turn].name+' 行動中')+'</b><small>餘牌 '+g.left+'</small>'+btn(zoom?'縮小':'放大','zoom','','fit ghost')+'</div>'+board(blocked?null:c)+
  '<section class="panel"><div class="hint">'+(g.log[0]||'起點在左邊，右邊三個終點只有一個藏金！')+'</div>'+
  (p.bad.length?'<div class="warn">禁鋪路 · '+p.bad.join('、')+'</div>':'')+
+ (mine?'<div class="actions">'+btn('出牌','mode','play',discarding?'':'sel')+btn('棄牌／解除','mode','discard',discarding?'sel':'')+'</div>':'')+
  '<div class="hand">'+p.hand.map((x,i)=>btn(x.paths?road(rotate(x,ids.includes(i)?r:0))+x.k:road(x)+x.k+(x.fix.length===2?'<small>'+x.fix.join('／')+'</small>':''),'card',i,ids.includes(i)?'sel':'',!mine)).join('')+'</div>'+
- (mine?'<div class="actions">'+(blocked?'目前無法鋪路':targets(c))+'</div><div class="actions">'+(ids.length?btn('棄 '+ids.length+' 抽 '+Math.min(g.left,ids.length+(p.hand.length<6?1:0)),'discard')+(ids.length===2?p.bad.map(x=>btn('解除'+x,'clear',x)).join(''):'')+btn('取消','cancel'):'點 1 張使用，或選 1～3 張棄牌換新。')+'</div>':'')+logs()+'</section>'
+ (mine?'<div class="actions">'+(discarding?
+ (ids.length?btn('棄 '+ids.length+' 抽 '+Math.min(g.left,ids.length+(p.hand.length<6?1:0)),'discard')+
+ (ids.length===2?p.bad.map(x=>btn('解除'+x+'（不抽牌）','clear',x)).join(''):''):'選 1～3 張換牌，選 2 張也可解除一項負面狀態。'):
+ (blocked?'目前無法鋪路':c?targets(c):'點選一張手牌，再點另一張即可改選。'))+
+ (ids.length?btn('取消','cancel'):'')+'</div>':'')+logs()+'</section>'
  if(scroll&&$('map'))$('map').scrollTo(...scroll)
 }
 function logs(){return '<details><summary>最近動態</summary>'+g.log.join('<br>')+'</details>'}
@@ -119,7 +129,8 @@ app.onclick=e=>{
   return $('secret').showModal()
  }
  case 'zoom':zoom=zoom?0:72;break
- case 'card':if(ids.includes(+value))ids=ids.filter(x=>x!==+value);else if(ids.length<3)ids.push(+value);else return say('最多選三張');r=0;break
+ case 'mode':discarding=value==='discard';ids=[];r=0;break
+ case 'card':if(!discarding)ids=ids[0]===+value?[]:[+value];else if(ids.includes(+value))ids=ids.filter(x=>x!==+value);else if(ids.length<3)ids.push(+value);else return say('最多選三張');r=0;break
  case 'rotate':r=(r+1)%4;break
  case 'cancel':ids=[];r=0;break
  case 'tile':return send('use',{ids,r,tile:value})
