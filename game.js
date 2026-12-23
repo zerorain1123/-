@@ -104,11 +104,35 @@ function theft(g){
  if(g.queue.length){g.phase='steal';g.turn=g.queue.shift()}
  else g.phase=g.round===3?'done':'score'
 }
-function play(g,i,a){
+// host is whoever currently acts as host, which is seat 0 unless that player is offline.
+function play(g,i,a,host=0){
+ act(g,i,a,host)
+ // Skipped players keep taking a minimal turn, so a round can still run out of cards.
+ while(['play','steal'].includes(g.phase)&&g.ps[g.turn].away){
+  const p=g.ps[g.turn],stealing=g.phase==='steal'
+  act(g,g.turn,stealing?{op:'take',to:-1}:{op:'discard',ids:[0]},host)
+  g.log[0]=p.name+(stealing?' 離線，系統代為放棄偷竊':' 離線，系統代棄 1 張牌')
+ }
+}
+function act(g,i,a,host){
  const {ps,b}=g,p=ps[i],q=ps[a.to],t=a.tile
  if(a.op==='start'){
-  check(i===0&&['lobby','score'].includes(g.phase)&&ps.length>=2)
+  check(i===host&&['lobby','score'].includes(g.phase)&&ps.length>=2)
   start(g);return
+ }
+ if(a.op==='again'){
+  check(i===host&&g.phase==='done')
+  for(const k of Object.keys(g))if(!['ps','v'].includes(k))delete g[k]
+  Object.assign(g,{phase:'lobby',round:0,ps:ps.map(({name,token,key})=>({name,token,key,gold:0}))})
+  return
+ }
+ if(a.op==='kick'){
+  check(i===host&&g.phase==='lobby'&&Number.isInteger(a.to)&&q&&a.to!==i)
+  ps.splice(a.to,1);return
+ }
+ if(a.op==='skip'){
+  check(i===host&&a.to===g.turn&&a.to!==i&&['play','steal'].includes(g.phase))
+  q.away=true;return
  }
  check(g.turn===i,'還沒輪到你')
  const log=s=>{g.log.unshift(p.name+' '+s);g.log.length=Math.min(12,g.log.length)}
@@ -171,9 +195,9 @@ function play(g,i,a){
 function view(g,me){
  const {phase,turn,round,b,log,result,v}=g
  return {me,phase,turn,round,b,blast:g.blast,log,result,v,left:g.deck?.length,ps:g.ps.map((p,i)=>({
- name:p.name,gold:p.gold,bad:p.bad,steal:p.steal,size:p.hand?.length,
+ name:p.name,gold:p.gold,away:p.away,bad:p.bad,steal:p.steal,size:p.hand?.length,
  ...(result?{gain:p.gain,base:p.base,win:p.win,role:p.role}:{}),
- ...(i===me?{role:p.role,hand:p.hand,note:p.note}:{})
+ ...(i===me?{role:p.role,hand:p.hand,note:p.note,key:p.key}:{})
  }))}
 }
 export {deck,roles,rotate,options,reach,reveal,play,view,start,settle,check}
