@@ -95,3 +95,64 @@ test('分路各走同色門，先手輪替，偷竊從結束玩家開始',()=>{
  start(g);assert.equal(g.turn,1)
  start(g);assert.equal(g.turn,2)
 })
+test('跳過的人每回合代棄一張，整輪仍能結束',()=>{
+ const g=game(3)
+ assert.throws(()=>play(g,1,{op:'skip',to:0}))
+ play(g,1,{op:'skip',to:0},1)
+ assert.equal(g.turn,1);assert.equal(g.ps[0].hand.length,6);assert.match(g.log[0],/系統代棄/)
+ while(g.phase==='play'){assert.notEqual(g.turn,0);play(g,g.turn,{op:'discard',ids:[0]},1)}
+ assert.equal(g.phase,'score')
+ play(g,1,{op:'start'},1);play(g,1,{op:'discard',ids:[0]},1)
+ g.ps[0].away=true;g.ps[0].steal=1;g.ps[1].gold=2;g.turn=0;g.b['8,0'].k='石頭';settle(g)
+ assert.equal(g.phase,'steal')
+ play(g,1,{op:'skip',to:0},1)
+ assert.equal(g.phase,'score')
+})
+test('同桌再玩一次保留座位，金塊歸零',()=>{
+ const g=game(2);g.v=9;g.ps[0].key='K';g.ps[0].token='T';g.ps[0].gold=5
+ assert.throws(()=>play(g,0,{op:'again'}))
+ g.phase='done'
+ assert.throws(()=>play(g,1,{op:'again'}))
+ play(g,0,{op:'again'})
+ assert.deepEqual(g,{v:9,phase:'lobby',round:0,ps:[{name:'P0',token:'T',key:'K',gold:0},{name:'P1',token:undefined,key:undefined,gold:0}]})
+ play(g,0,{op:'start'});assert.equal(g.round,1);assert.equal(g.turn,0)
+})
+test('離線、房主接手、移除座位、回桌碼',async()=>{
+ await import('./build.js')
+ const worker=(await import('./dist/server/index.js')).default
+ const {DatabaseSync}=await import('node:sqlite')
+ const db=new DatabaseSync(':memory:')
+ const DB={prepare(sql){let args=[];return {bind(...a){args=a;return this},first(){return db.prepare(sql).get(...args)},async run(){return {meta:db.prepare(sql).run(...args)}}}}}
+ // The worker module is shared with the test above, so its tables were created in another database.
+ db.exec('CREATE TABLE IF NOT EXISTS rooms(code TEXT PRIMARY KEY,state TEXT,updated INTEGER,v INTEGER);CREATE TABLE IF NOT EXISTS seen(code TEXT,token TEXT,at INTEGER,PRIMARY KEY(code,token))')
+ let code
+ const token=i=>i.toString(16).repeat(36)
+ async function act(i,op,extra={}){
+  const body=JSON.stringify({token:token(i),op,name:'p'+i,code,ids:[0],...extra})
+  return (await worker.fetch(new Request('https://test/api',{method:'POST',headers:{'content-type':'application/json'},body}),{DB})).json()
+ }
+ const leave=i=>db.prepare('UPDATE seen SET at=at-60000 WHERE token=?').run(token(i))
+ code=(await act(1,'create')).code
+ await act(2,'join');await act(3,'join')
+ let s=await act(4,'join')
+ assert.deepEqual([s.off,s.host],[[],0])
+ assert.equal(s.ps[3].key.length,8);assert.equal(s.ps[0].key,undefined)
+ assert((await act(2,'kick',{v:s.v,to:3})).error)
+ s=await act(1,'kick',{v:s.v,to:3})
+ assert.equal(s.ps.length,3);assert.equal((await act(4,'sync')).gone,true)
+ // Moving to another browser takes the seat over and closes the old one.
+ const key=(await act(3,'sync')).ps[2].key
+ assert((await act(5,'claim',{key:'WRONG'})).error)
+ assert((await act(2,'claim',{key})).error)
+ s=await act(5,'claim',{key:key.toLowerCase()})
+ assert.equal(s.me,2);assert.equal((await act(3,'sync')).gone,true)
+ // The next online seat acts as host and skips the missing player.
+ s=await act(1,'start',{v:s.v})
+ assert((await act(2,'skip',{v:s.v,to:0})).error)
+ leave(1)
+ s=await act(2,'sync');assert.deepEqual([s.off,s.host],[[0],1])
+ s=await act(2,'skip',{v:s.v,to:0});assert.equal(s.turn,1);assert.equal(s.ps[0].away,true)
+ const same=await act(5,'sync',{v:s.v});assert.deepEqual(same,{same:true,off:[0],host:1})
+ // Coming back restores the seat and the host role.
+ s=await act(1,'sync',{v:s.v});assert.deepEqual([s.off,s.host,s.ps[0].away],[[],0,undefined])
+})
