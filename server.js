@@ -1,6 +1,6 @@
 import {check,play,view} from './game.js'
 const reply=(obj,status=200)=>Response.json(obj,{status,headers:{'Cache-Control':'no-store'}})
-async function api(db,a){
+async function api(db,a,retries=11){
  const {token,op}=a
  check(typeof token==='string'&&/^[a-f0-9-]{36}$/.test(token),'請重新整理')
  let code=a.code,g,i
@@ -32,6 +32,8 @@ async function api(db,a){
  const args=[JSON.stringify(g),Date.now(),code,g.v]
  const r=op==='create'?await db.prepare('INSERT OR IGNORE INTO rooms(state,updated,code,v) VALUES(?,?,?,?)').bind(...args).run():
  await db.prepare('UPDATE rooms SET state=?,updated=?,v=? WHERE code=? AND v=?').bind(args[0],args[1],g.v,code,g.v-1).run()
+ // Re-read the lobby after concurrent joins. Never replay a player's turn.
+ if(!r.meta.changes&&op==='join'&&retries>0)return api(db,a,retries-1)
  check(r.meta.changes===1,'同時有其他操作，請再試一次')
  return reply({code,...view(g,i)})
 }
